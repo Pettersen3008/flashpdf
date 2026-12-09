@@ -1,12 +1,12 @@
 # Changelog
 
-## [0.6.2](https://github.com/Pettersen3008/flashpdf/compare/v0.6.1...v0.6.2) (2026-12-09)
+## [0.6.2](https://github.com/Pettersen3008/flashpdf/compare/c29d2cfb546bba43eeef888b306946bc11f192cd...v0.6.2) (2026-12-09)
 
+### Fixed
 
-### Bug Fixes
-
-* reduce browser bundle size and speed up large reports ([3fc68bb](https://github.com/Pettersen3008/flashpdf/commit/3fc68bb6fc0fd6bd6b001aed27ce5435f9d953a3))
-* reduce browser bundle size and speed up large reports ([e488cb5](https://github.com/Pettersen3008/flashpdf/commit/e488cb5e7473d3283833ea225b919aeab992fc72))
+- Browser builds that inline WebAssembly now embed one copy of the renderer.
+- Large JSX reports use less memory for collapsed table borders and spend less time encoding text and laying out cells.
+- Shared playground links open the template for inspection. Choose **Run template** to render it in an isolated worker.
 
 ## 0.6.1 - 2026-10-28
 
