@@ -1,13 +1,12 @@
-import * as flashpdf from "@pettersen3008/flashpdf";
-import type { Element, EmbeddedFont, RenderOptions } from "@pettersen3008/flashpdf";
-import * as jsxRuntime from "@pettersen3008/flashpdf/jsx-runtime";
+import type { EmbeddedFont } from "@pettersen3008/flashpdf";
 import { Download, ExternalLink, FileText, Link2, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { transform } from "sucrase";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+import { renderTemplate } from "./sandbox";
 
 import "./style.css";
 
@@ -91,108 +90,119 @@ const DEFAULT_CSS = `.invoice {
 }
 `;
 
-const library = { ...flashpdf, ...jsxRuntime };
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
-	...args: string[]
-) => (library: unknown) => Promise<unknown>;
-const LIBRARY_IMPORT =
-	/import\s*\{([^}]*)\}\s*from\s*["']@pettersen3008\/flashpdf(?:\/jsx(?:-dev)?-runtime)?["'];?/g;
-
-function compile(source: string) {
-	const body = transform(source, {
-		transforms: ["typescript", "jsx"],
-		jsxRuntime: "automatic",
-		jsxImportSource: "@pettersen3008/flashpdf",
-		production: true,
-		filePath: "template.tsx",
-	})
-		.code.replace(
-			LIBRARY_IMPORT,
-			(_, names: string) => `const {${names.replaceAll(/\s+as\s+/g, ": ")}} = __flashpdf;`,
-		)
-		.replace(/^export default /m, "const __default = ")
-		.replace(/^export (?=(?:const|let|var|function|class|async) )/gm, "");
-	if (/^import\b/m.test(body)) {
-		throw new Error('Only imports from "@pettersen3008/flashpdf" are available in the playground.');
-	}
-	return new AsyncFunction("__flashpdf", `"use strict";\n${body}\nreturn __default;`);
-}
-
+const MAX_SOURCE_BYTES = 256 * 1024;
+const SHARE_SIZE_ERROR = "Shared templates are limited to 256 KiB of source and CSS.";
 const base64url = (bytes: Uint8Array) =>
 	bytes.toBase64({ alphabet: "base64url", omitPadding: true });
 
 async function encodeHash(text: string) {
 	const bytes = new TextEncoder().encode(text);
+	if (bytes.length > MAX_SOURCE_BYTES) throw new Error(SHARE_SIZE_ERROR);
 	if (!("CompressionStream" in window)) return `p${base64url(bytes)}`;
 	const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
 	return `z${base64url(new Uint8Array(await new Response(stream).arrayBuffer()))}`;
 }
 
 async function decodeHash(hash: string) {
+	if (hash.length > MAX_SOURCE_BYTES * 2) throw new Error(SHARE_SIZE_ERROR);
+	if (hash[0] !== "z" && hash[0] !== "p") throw new Error("Unknown share link format.");
 	const bytes = Uint8Array.fromBase64(hash.slice(1), { alphabet: "base64url" });
-	if (hash.startsWith("p")) return new TextDecoder().decode(bytes);
-	const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-	return new Response(stream).text();
+	if (hash[0] === "p") {
+		if (bytes.length > MAX_SOURCE_BYTES) throw new Error(SHARE_SIZE_ERROR);
+		return new TextDecoder().decode(bytes);
+	}
+	const reader = new Blob([bytes])
+		.stream()
+		.pipeThrough(new DecompressionStream("deflate-raw"))
+		.getReader();
+	const parts: Uint8Array<ArrayBuffer>[] = [];
+	let length = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		length += value.byteLength;
+		if (length > MAX_SOURCE_BYTES) {
+			await reader.cancel();
+			throw new Error(SHARE_SIZE_ERROR);
+		}
+		parts.push(value);
+	}
+	return new Blob(parts).text();
 }
 
+const EXAMPLE = { tsx: DEFAULT_TSX, css: DEFAULT_CSS, fonts: [] as EmbeddedFont[] };
+
 function App() {
-	const [tsx, setTsx] = useState(DEFAULT_TSX);
-	const [css, setCss] = useState(DEFAULT_CSS);
-	const [fonts, setFonts] = useState<EmbeddedFont[]>([]);
-	const [ready, setReady] = useState(false);
+	const [draft, setDraft] = useState(EXAMPLE);
+	const { tsx, css } = draft;
+	const [mode, setMode] = useState<"loading" | "shared" | "live">("loading");
+	const [approved, setApproved] = useState<{ draft: typeof draft }>();
+	const canRender = mode === "live" || (mode === "shared" && approved?.draft === draft);
 	const [status, setStatus] = useState("Loading playground…");
 	const [error, setError] = useState("");
+	const [shareError, setShareError] = useState("");
 	const [pdfUrl, setPdfUrl] = useState("");
 	const [fontNames, setFontNames] = useState("");
 	const pdfUrlRef = useRef("");
 
 	useEffect(() => {
-		let active = true;
+		let revision = 0;
 		async function restore() {
+			const current = ++revision;
+			setMode("loading");
+			let next = EXAMPLE;
+			let message = "";
 			if (location.hash.length > 1) {
 				try {
 					const shared = JSON.parse(await decodeHash(location.hash.slice(1)));
-					if (typeof shared.tsx !== "string" || typeof shared.css !== "string") throw new Error();
-					if (active) {
-						setTsx(shared.tsx);
-						setCss(shared.css);
-					}
-				} catch {
-					if (active) setStatus("Ignored an unreadable share link");
+					if (typeof shared?.tsx !== "string" || typeof shared?.css !== "string") throw new Error();
+					next = { tsx: shared.tsx, css: shared.css, fonts: [] };
+				} catch (cause) {
+					message =
+						cause instanceof Error && cause.message === SHARE_SIZE_ERROR
+							? SHARE_SIZE_ERROR
+							: "Could not read this share link. Showing the example invoice.";
 				}
 			}
-			if (active) setReady(true);
+			if (current !== revision) return;
+			setDraft(next);
+			setShareError(message);
+			setFontNames("");
+			setApproved(undefined);
+			setMode(next === EXAMPLE ? "live" : "shared");
 		}
 		void restore();
+		window.addEventListener("hashchange", restore);
 		return () => {
-			active = false;
+			++revision;
+			window.removeEventListener("hashchange", restore);
 			URL.revokeObjectURL(pdfUrlRef.current);
 		};
 	}, []);
 
 	useEffect(() => {
-		if (!ready) return;
-		let active = true;
+		function clearPdf() {
+			URL.revokeObjectURL(pdfUrlRef.current);
+			pdfUrlRef.current = "";
+			setPdfUrl("");
+		}
+		if (!canRender) {
+			clearPdf();
+			setError("");
+			setStatus(
+				mode === "shared"
+					? "Review the shared source, then select Run template."
+					: "Loading playground…",
+			);
+			return;
+		}
+		const controller = new AbortController();
+		setError("");
 		setStatus("Rendering PDF…");
 		const timer = window.setTimeout(async () => {
 			try {
-				const run = compile(tsx);
-				let document = await run(library);
-				if (typeof document === "function") document = await document();
-				let options: RenderOptions = {};
-				if (document && typeof document === "object" && "document" in document) {
-					const result = document as { document: unknown; options?: RenderOptions };
-					document = result.document;
-					options = result.options ?? {};
-				}
-				const start = performance.now();
-				const pdf = await flashpdf.render(document as Element, {
-					stylesheets: [css],
-					fonts,
-					...options,
-				});
-				if (!active) return;
-				const ms = performance.now() - start;
+				const { pdf, ms } = await renderTemplate(draft, controller.signal);
+				if (controller.signal.aborted) return;
 				const pages =
 					new TextDecoder("latin1").decode(pdf).match(/\/Type\s*\/Page\b/g)?.length ?? 0;
 				URL.revokeObjectURL(pdfUrlRef.current);
@@ -205,32 +215,32 @@ function App() {
 				);
 				setError("");
 			} catch (cause) {
-				if (!active) return;
+				if (controller.signal.aborted) return;
+				clearPdf();
 				setError(cause instanceof Error ? cause.message : String(cause));
 				setStatus("Render failed");
 			}
 		}, 300);
 		return () => {
-			active = false;
+			controller.abort();
 			clearTimeout(timer);
 		};
-	}, [tsx, css, fonts, ready]);
+	}, [draft, mode, canRender, approved]);
 
 	async function uploadFonts(files: FileList | null) {
 		const [regular, bold] = [...(files ?? [])];
 		if (!regular) {
-			setFonts([]);
+			setDraft((current) => ({ ...current, fonts: [] }));
 			setFontNames("");
 			return;
 		}
 		try {
-			setFonts([
-				{
-					family: "Custom",
-					regular: new Uint8Array(await regular.arrayBuffer()),
-					bold: bold && new Uint8Array(await bold.arrayBuffer()),
-				},
-			]);
+			const font = {
+				family: "Custom",
+				regular: new Uint8Array(await regular.arrayBuffer()),
+				bold: bold && new Uint8Array(await bold.arrayBuffer()),
+			};
+			setDraft((current) => ({ ...current, fonts: [font] }));
 			setFontNames(bold ? `${regular.name}, ${bold.name}` : regular.name);
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
@@ -238,7 +248,14 @@ function App() {
 	}
 
 	async function share() {
-		location.hash = await encodeHash(JSON.stringify({ tsx, css }));
+		try {
+			const hash = await encodeHash(JSON.stringify({ tsx, css }));
+			history.replaceState(history.state, "", "#" + hash);
+			setShareError("");
+		} catch (cause) {
+			setShareError(cause instanceof Error ? cause.message : "Could not create the share link.");
+			return;
+		}
 		try {
 			await navigator.clipboard.writeText(location.href);
 			setStatus("Share link copied");
@@ -313,7 +330,17 @@ function App() {
 							<span className="eyebrow">SOURCE</span>
 							<h1>Editor</h1>
 						</div>
-						<span className="pane-hint">Changes render automatically</span>
+						{mode === "shared" ? (
+							<Button
+								variant="outline"
+								disabled={canRender && !error}
+								onClick={() => setApproved({ draft })}
+							>
+								Run template
+							</Button>
+						) : (
+							<span className="pane-hint">Changes render automatically</span>
+						)}
 					</div>
 					<Tabs defaultValue="tsx" className="editor-tabs">
 						<TabsList variant="line" aria-label="Source files">
@@ -328,7 +355,7 @@ function App() {
 								id="tsx"
 								spellCheck={false}
 								value={tsx}
-								onChange={(event) => setTsx(event.target.value)}
+								onChange={(event) => setDraft({ ...draft, tsx: event.target.value })}
 							/>
 						</TabsContent>
 						<TabsContent value="css" className="editor-panel">
@@ -339,7 +366,7 @@ function App() {
 								id="css"
 								spellCheck={false}
 								value={css}
-								onChange={(event) => setCss(event.target.value)}
+								onChange={(event) => setDraft({ ...draft, css: event.target.value })}
 							/>
 						</TabsContent>
 					</Tabs>
@@ -356,12 +383,17 @@ function App() {
 							<h2>Preview</h2>
 						</div>
 						<span className={error ? "render-state is-error" : "render-state"}>
-							{error ? "Error" : "Live"}
+							{error ? "Error" : mode === "shared" ? (canRender ? "Preview" : "Paused") : "Live"}
 						</span>
 					</div>
 					<p className="render-meta" role="status" aria-live="polite">
 						{status}
 					</p>
+					{shareError && (
+						<p className="error-box" role="alert">
+							{shareError}
+						</p>
+					)}
 					{error && (
 						<pre className="error-box" role="alert">
 							{error}

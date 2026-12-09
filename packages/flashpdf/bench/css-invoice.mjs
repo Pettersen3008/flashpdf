@@ -1,10 +1,12 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, platform, release, totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { packageStats, withConsumer } from "./consumer.mjs";
 
 const libraries = ["flashpdf", "pdfkit", "react-pdf", "takumi"];
 const fixtures = ["invoice", "report"];
@@ -18,7 +20,7 @@ const packageNames = {
 if (process.argv[2] === "--child") {
 	await runChild(process.argv[3], process.argv[4], Number(process.argv[5]));
 } else {
-	runParent();
+	await withConsumer(runParent);
 }
 
 async function runChild(library, fixture, warmRuns) {
@@ -36,6 +38,13 @@ async function runChild(library, fixture, warmRuns) {
 	const render = await createRenderer(library, fixture);
 	const coldPdf = await render();
 	const coldMilliseconds = performance.now() - coldStart;
+	let backend;
+	if (library === "flashpdf") {
+		const native = Object.keys(createRequire(import.meta.url).cache).some(
+			(file) => basename(file) === "flashpdf.node",
+		);
+		backend = native ? "native" : "wasm";
+	}
 	const warmMilliseconds = [];
 	let pdf = coldPdf;
 	for (let run = 0; run < warmRuns; run++) {
@@ -43,10 +52,12 @@ async function runChild(library, fixture, warmRuns) {
 		const start = performance.now();
 		pdf = await render();
 		warmMilliseconds.push(performance.now() - start);
+		if (library === "flashpdf") assert.deepEqual(pdf, coldPdf, "repeated render changed PDF bytes");
 	}
 
 	console.log(
 		JSON.stringify({
+			backend,
 			coldMilliseconds,
 			warmMilliseconds,
 			peakRssBytes: process.resourceUsage().maxRSS * 1024,
@@ -56,20 +67,25 @@ async function runChild(library, fixture, warmRuns) {
 	);
 }
 
-function runParent() {
+function runParent(work) {
 	const coldRuns = positiveInteger("FLASHPDF_BENCH_COLD_RUNS", 3);
 	const warmRuns = positiveInteger("FLASHPDF_BENCH_RUNS", 10);
 	const results = [];
 	for (const fixture of fixtures) {
 		for (const library of libraries) {
 			const samples = Array.from({ length: coldRuns }, () =>
-				runIsolated(library, fixture, warmRuns),
+				runIsolated(work, library, fixture, warmRuns),
+			);
+			assert(
+				samples.every((sample) => sample.backend === samples[0].backend),
+				"backend changed between runs",
 			);
 			const coldSamples = samples.map((sample) => sample.coldMilliseconds);
 			const warmSamples = samples.flatMap((sample) => sample.warmMilliseconds);
 			results.push({
 				fixture,
 				library,
+				backend: samples[0].backend,
 				coldMilliseconds: roundedMedian(coldSamples),
 				coldP95Milliseconds: roundedPercentile(coldSamples, 95),
 				warmMilliseconds: roundedMedian(warmSamples),
@@ -107,10 +123,18 @@ function runParent() {
 					peakRssDeltaBytes: "peak RSS minus RSS before importing the renderer",
 					packageBytes: "the library's own resolved package directory only",
 					installBytes:
-						"packageBytes plus every transitive runtime dependency, deduped by real path",
+						"packageBytes plus every transitive installed runtime dependency, including optional and peer packages, deduped by real path",
 					wasmBytes: "WASM files within that top-level package",
 				},
-				packages: Object.fromEntries(libraries.map((library) => [library, packageStats(library)])),
+				packages: Object.fromEntries(
+					libraries.map((library) => [
+						library,
+						packageStats(
+							packageNames[library],
+							library === "flashpdf" ? join(work, "package.json") : import.meta.url,
+						),
+					]),
+				),
 				results,
 			},
 			null,
@@ -119,11 +143,11 @@ function runParent() {
 	);
 }
 
-function runIsolated(library, fixture, warmRuns) {
+function runIsolated(work, library, fixture, warmRuns) {
 	const child = spawnSync(
 		process.execPath,
 		["--expose-gc", fileURLToPath(import.meta.url), "--child", library, fixture, String(warmRuns)],
-		{ encoding: "utf8", maxBuffer: 1024 * 1024 * 10 },
+		{ cwd: work, encoding: "utf8", maxBuffer: 1024 * 1024 * 10 },
 	);
 	if (child.status !== 0)
 		throw new Error(`${library}/${fixture} failed:\n${child.stderr || child.stdout}`);
@@ -141,9 +165,10 @@ async function createRenderer(library, fixture) {
 // rows, identical text, and a 70pt right-aligned amount column with no other
 // library expressing a gap the others don't.
 async function createFlashPdfRenderer(fixture) {
+	const require = createRequire(join(process.cwd(), "package.json"));
 	const [{ render }, { jsx, jsxs }] = await Promise.all([
-		import("../dist/index.js"),
-		import("../dist/jsx-runtime.js"),
+		import(pathToFileURL(require.resolve(packageNames.flashpdf))),
+		import(pathToFileURL(require.resolve(`${packageNames.flashpdf}/jsx-runtime`))),
 	]);
 	const row = { display: "flex", flexDirection: "row", fontSize: 10 };
 	return () =>
@@ -337,108 +362,4 @@ function percentile(values, p) {
 
 function roundedPercentile(values, p) {
 	return Number(percentile(values, p).toFixed(2));
-}
-
-function packageStats(library) {
-	const root = packageRoot(library);
-	const files =
-		library === "flashpdf"
-			? ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "dist", "wasm"]
-			: ["."];
-	const packageBytes = files.reduce((sum, file) => sum + pathBytes(join(root, file)), 0);
-	// FlashPDF has no runtime dependencies, so packageBytes and installBytes are equal; that's the point.
-	const dependencyDirs = collectDependencyDirs(root);
-	const installBytes = packageBytes + dependencyDirs.reduce((sum, dir) => sum + pathBytes(dir), 0);
-	return {
-		version: JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version,
-		packageBytes,
-		installBytes,
-		wasmBytes: wasmBytes(root),
-	};
-}
-
-function packageRoot(library) {
-	if (library === "flashpdf") return dirname(dirname(fileURLToPath(import.meta.url)));
-	const require = createRequire(import.meta.url);
-	let current = dirname(require.resolve(packageNames[library]));
-	while (current !== dirname(current)) {
-		const manifest = join(current, "package.json");
-		if (
-			existsSync(manifest) &&
-			JSON.parse(readFileSync(manifest, "utf8")).name === packageNames[library]
-		)
-			return current;
-		current = dirname(current);
-	}
-	throw new Error(`package root not found for ${library}`);
-}
-
-// Walks a package's declared `dependencies`, resolved relative to the package's own
-// directory so pnpm's per-package node_modules (or a flat node_modules) both work,
-// and recurses into each dependency's own dependencies. Dedupes by real path so a
-// dependency reachable through multiple paths (or a cycle) is only counted once.
-function collectDependencyDirs(root) {
-	const seen = new Set([realpathSync(root)]);
-	const dependencyDirs = [];
-	const queue = [root];
-	while (queue.length) {
-		const dir = queue.shift();
-		const manifest = join(dir, "package.json");
-		if (!existsSync(manifest)) continue;
-		const dependencies = JSON.parse(readFileSync(manifest, "utf8")).dependencies ?? {};
-		for (const name of Object.keys(dependencies)) {
-			let depDir;
-			try {
-				depDir = resolveDependencyDir(name, manifest);
-			} catch {
-				continue; // optional or unresolvable dependency
-			}
-			const real = realpathSync(depDir);
-			if (seen.has(real)) continue;
-			seen.add(real);
-			dependencyDirs.push(depDir);
-			queue.push(depDir);
-		}
-	}
-	return dependencyDirs;
-}
-
-// Resolves a dependency's directory the way Node resolves modules: from the
-// requiring package's own file, so each package sees its own nested/hoisted copy.
-function resolveDependencyDir(name, fromManifest) {
-	const require = createRequire(fromManifest);
-	try {
-		return dirname(require.resolve(`${name}/package.json`));
-	} catch {
-		// Some packages' "exports" map hides package.json (e.g. no "./package.json" entry).
-		// Fall back to resolving the main entry and walking up to the matching manifest.
-		let current = dirname(require.resolve(name));
-		while (current !== dirname(current)) {
-			const manifest = join(current, "package.json");
-			if (existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).name === name)
-				return current;
-			current = dirname(current);
-		}
-		throw new Error(`cannot resolve package directory for ${name}`);
-	}
-}
-
-function pathBytes(path) {
-	if (!existsSync(path)) return 0;
-	const stat = statSync(path);
-	if (stat.isFile()) return stat.size;
-	return readdirSync(path, { withFileTypes: true }).reduce(
-		(sum, entry) => sum + (entry.isSymbolicLink() ? 0 : pathBytes(join(path, entry.name))),
-		0,
-	);
-}
-
-function wasmBytes(root) {
-	if (!existsSync(root)) return 0;
-	return readdirSync(root, { withFileTypes: true }).reduce((sum, entry) => {
-		if (entry.isSymbolicLink()) return sum;
-		const path = join(root, entry.name);
-		if (entry.isDirectory()) return sum + wasmBytes(path);
-		return sum + (entry.name.endsWith(".wasm") ? statSync(path).size : 0);
-	}, 0);
 }

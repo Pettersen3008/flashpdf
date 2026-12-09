@@ -1,8 +1,31 @@
 # FlashPDF
 
-Render invoices and reports from native JSX and a static CSS subset. A Rust layout engine compiled to WebAssembly produces the same PDF bytes in browsers, Node, and Bun. FlashPDF runs without React or a browser DOM; it does not lay out arbitrary HTML or CSS.
+Render invoices and reports from HTML, JSX, or plain element trees with a static CSS subset. The same Rust engine runs as a native addon or WebAssembly and produces identical PDF bytes for the same input.
+
+## Install
+
+```sh
+npm install @pettersen3008/flashpdf
+```
+
+You can also install with `pnpm add @pettersen3008/flashpdf` or `bun add @pettersen3008/flashpdf`.
 
 ## Quickstart
+
+Save the following as `invoice.mjs`.
+
+```js
+import { writeFile } from "node:fs/promises";
+import { render } from "@pettersen3008/flashpdf";
+
+await writeFile("invoice.pdf", await render("<h1>Invoice</h1><p>Total: EUR 120.00</p>"));
+```
+
+Run `node invoice.mjs` and open `invoice.pdf`. The example uses the built-in fonts.
+
+### Using JSX
+
+With TypeScript's `jsx` option set to `react-jsx`, the file pragma below selects FlashPDF's JSX runtime. In a template-only project you can set `jsxImportSource` to `@pettersen3008/flashpdf` in `tsconfig.json` instead.
 
 ```tsx
 /** @jsxImportSource @pettersen3008/flashpdf */
@@ -10,25 +33,21 @@ import { render } from "@pettersen3008/flashpdf";
 
 function Invoice({ total }: { total: string }) {
   return (
-    <main style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <main>
       <h1>Invoice</h1>
-      <p>
-        Due in <b>14 days</b>
-      </p>
-      <div style={{ display: "flex", flexDirection: "row" }}>
-        <span style={{ flex: 1 }}>Consulting</span>
-        <span style={{ width: "90pt", textAlign: "right" }}>{total}</span>
-      </div>
+      <p>Total: {total}</p>
     </main>
   );
 }
 
-const pdf = await render(<Invoice total="EUR 1200.00" />, { pageFormat: "A4", margin: 36 });
+const pdf = await render(<Invoice total="EUR 120.00" />);
 ```
+
+`render` returns a `Uint8Array`. In a browser, use `new Blob([pdf], { type: "application/pdf" })` for a preview or download. FlashPDF also accepts React host-element trees, fragments, and pure function components. PDF templates run without a DOM or React hooks.
 
 ## Playground
 
-The playground at https://pettersen3008.github.io/flashpdf/ renders a TSX template and a stylesheet to a PDF in the browser, with FlashPDF's validation errors shown in full. Run it locally with `pnpm playground`, share a template through the URL hash, and upload a `.ttf` to test embedded fonts. Export `{ document, options }` from the TSX editor to pass render options; the CSS editor and font uploader supply the default `stylesheets` and `fonts`. It deploys to GitHub Pages from `main` after CI passes there, and lives in [`packages/playground`](./packages/playground).
+Edit TSX and CSS and preview the resulting PDF in the [browser playground](https://pettersen3008.github.io/flashpdf/). A shared link opens its source for review. Choose **Run template** to render it in an isolated worker. A shared link holds up to 256 KiB of serialized TSX and CSS. Uploaded fonts stay local. The playground stops a template after 30 seconds of execution. Upload a `.ttf` to test embedded fonts, or export `{ document, options }` from the TSX editor to pass render options. The CSS editor and font uploader supply the default `stylesheets` and `fonts`. Run the playground locally with `pnpm playground`. [Playground source](./packages/playground)
 
 ## Tables
 
@@ -127,22 +146,6 @@ const report = await render(<Report />, {
 
 A stylesheet can set the same through `@page { size: A4 landscape; margin: 15mm }`. Options win over `@page`, as an inline style wins over a stylesheet. `@page :first` and margin boxes reject; see [CSS.md](./CSS.md).
 
-## Install
-
-```sh
-npm install @pettersen3008/flashpdf
-pnpm add @pettersen3008/flashpdf
-bun add @pettersen3008/flashpdf
-```
-
-FlashPDF owns this JSX runtime, so it has no framework dependency. Add `jsxImportSource: "@pettersen3008/flashpdf"` to a template-only `tsconfig`, or use the file pragma above in an app that also uses React. FlashPDF also accepts ordinary React host-element trees. It resolves pure function components and fragments without mounting a DOM. Effects, browser layout, and hook state do not belong in a static PDF template.
-
-`render` returns a `Uint8Array`. FlashPDF ships no viewer, download, or upload helper, so you own what happens next:
-
-```ts
-const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
-```
-
 ## Styling with CSS
 
 Compile stylesheets with the consuming app's build tool and pass the resulting string to `render`:
@@ -156,22 +159,22 @@ const pdf = await render(<main className="invoice">…</main>, { stylesheets: [c
 
 CSS Modules, minification, and syntax transforms belong to the frontend build. Lightning CSS works well as a Vite, webpack, or Rollup plugin. FlashPDF only validates the subset it can render.
 
-Runnable Tailwind, StyleX, and styled-components build-step examples live in [`packages/flashpdf/examples/css-integrations`](./packages/flashpdf/examples/css-integrations). They compile or extract static CSS, then pass that string through `render({ stylesheets })`.
+Runnable Tailwind, StyleX, and styled-components build-step examples live in [`packages/flashpdf/examples/css-integrations`](./packages/flashpdf/examples/css-integrations). They compile or extract static CSS, then pass that string to `render(document, { stylesheets: [css] })`.
 
-FlashPDF rejects any declaration it cannot honour on an element it renders, naming the property, selector, source position, and element path. Unused rules, at-rules other than `@media`, `@property`, and `@page`, and selectors that match nothing in a PDF (`:hover`, `::before`) are skipped. A selector it cannot evaluate, such as `[href]` or `:has()`, rejects.
+FlashPDF checks the CSS that applies to the document. The error identifies the property, selector, source position, and element path. The cascade supports `@layer`, `@media`, `@supports`, `@property`, and `@page` within the documented CSS subset.
 
 ## API
 
 | Export       | Signature                                                                                 | Notes                                                                                                                              |
 | ------------ | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `render`     | `(element: Element \| Iterable<Element>, options?: RenderOptions) => Promise<Uint8Array<ArrayBuffer>>` | The root component must resolve to one or more host elements. Loads the WASM module once per process.                              |
+| `render`     | `(document: Element \| Iterable<Element> \| string, options?: RenderOptions) => Promise<Uint8Array<ArrayBuffer>>` | A string is HTML. Node, Bun, and Deno use the optional native addon when available and fall back to WASM. Browsers and Workers use WASM. |
 | `stylesheet` | `(source: string) => string`                                                              | Returns CSS unchanged and marks it for a full check: the first `render` that uses it rejects any unsupported rule, matched or not. Accepts a string or a tagged template literal. |
 | `PageNumber` | `() => Element`                                                                           | Resolves to the current page number inside a header or footer.                                                                     |
 | `TotalPages` | `() => Element`                                                                           | Resolves to the final page count inside a header or footer.                                                                        |
 | `QRCode`     | `(props: QRCodeProps) => Element`                                                         | A vector QR code; see [QR codes and barcodes](#qr-codes-and-barcodes).                                                             |
 | `Barcode`    | `(props: BarcodeProps) => Element`                                                        | A vector Code 128 barcode.                                                                                                         |
 
-`RenderOptions` is `{ pageFormat?: 'A3' | 'A4' | 'A5' | 'Letter' | 'Legal' | { width: Length; height: Length }; orientation?: 'portrait' | 'landscape'; margin?: Edges | { top: Length; right: Length; bottom: Length; left: Length }; stylesheets?: readonly string[]; fonts?: readonly EmbeddedFont[]; header?: Element | Iterable<Element>; footer?: Element | Iterable<Element>; firstPageHeader?: Element | Iterable<Element> | null; firstPageFooter?: Element | Iterable<Element> | null; metadata?: PdfMetadata; tagged?: boolean; outline?: boolean; pdfa?: '2b' | '2u' | '3b'; attachments?: readonly Attachment[]; facturx?: FacturX }`; see [PDF/A and e-invoices](#pdfa-and-e-invoices) for the last three. An `EmbeddedFont` is `{ family: string; regular: Uint8Array; bold?: Uint8Array; italic?: Uint8Array; boldItalic?: Uint8Array }`. The page defaults to A4 portrait with 36pt margins; see [Page setup](#page-setup).
+The exported `RenderOptions` type covers page size, orientation, margins, stylesheets, named image bytes, embedded fonts, headers and footers, metadata, tags, bookmarks, PDF/UA, PDF/A, and attachments. HTML headers and footers use the same parser as the body. The default page is A4 portrait with 36pt margins. See [page setup](#page-setup), [HTML assets](./packages/flashpdf/README.md#html), and [PDF/A and e-invoices](#pdfa-and-e-invoices).
 
 A header or footer takes any element tree the body takes: several lines, links, flex columns, images, tables, borders, and backgrounds. It paints on every page and reserves its height before body pagination. `firstPageHeader` and `firstPageFooter` replace them on the first page, and `null` leaves the first page without one. Together a page's header and footer may take at most half the page between its margins.
 
@@ -266,7 +269,7 @@ FlashPDF only checks that `xml` is UTF-8 text that starts with `<` and ends with
 
 Node, Bun, and Deno load a prebuilt N-API addon from the `@pettersen3008/flashpdf-<platform>` optional dependency (macOS arm64 and x64, Linux x64 and arm64 with glibc) and fall back to the WASM where none loads. Both run the same Rust core and write the same bytes. Every target runs the same decoder. `tests/e2e.mjs` installs a packed tarball, renders one invoice with an embedded font, a PNG, and a link, and requires the bytes to match Node's from the AWS Lambda handler, Bun, Deno, Node on the WASM fallback, Chromium (built with Vite), and Wrangler's local Workers runtime. Vercel Edge has no test, so treat it as expected to work rather than proven. Content streams and embedded fonts are Flate-compressed. Lambda bundlers must copy `node_modules/@pettersen3008/flashpdf/wasm/` beside the package output. Wrangler handles its static WASM import automatically.
 
-Bundler setup (Vite, webpack, Next.js), the browser CSP, fixes for common rejections, recipes, and a react-pdf migration map live in the [guide](./docs/guide.md).
+Bundler setup (Vite, webpack, Rsbuild, Next.js), the browser CSP, fixes for common rejections, recipes, and a react-pdf migration map live in the [guide](./docs/guide.md).
 
 ## Assets
 
@@ -276,12 +279,14 @@ Supported CSS, the intentional v1 limits, and the reason behind each rejection l
 
 ## Examples
 
+Tell us where you render PDFs, your typical page count, and what first got in your way. Include a small template with fictional data if you can. [Share a use case](https://github.com/Pettersen3008/flashpdf/issues/new?template=usage-feedback.yml)
+
 - [`packages/flashpdf/examples/native-invoice.tsx`](./packages/flashpdf/examples/native-invoice.tsx) is a complete invoice template using only inline styles. Pass `{ fonts: [{ family, regular, bold }] }` as its second argument to use an embedded invoice font. The clean-install test compiles and renders it on every run.
 - [`packages/flashpdf/examples/css-invoice.tsx`](./packages/flashpdf/examples/css-invoice.tsx) is the same document driven by a CSS module.
 
 ## Working on FlashPDF
 
-Requirements: Node 22.18+ in the 22.x line or Node 24.11+, pnpm 12.4.2 (pinned in `packageManager`), Rust 1.94 (pinned in `rust-toolchain.toml`), and `wasm-pack`. Bun 1.x, qpdf, and mupdf-tools (`mutool`) are optional locally, each enabling a check in `tests/e2e.mjs`, and CI requires all three. The package itself runs on Node 20.19+.
+Requirements: Node 22.18+ in the 22.x line or Node 24.11+, pnpm 12.4.2 (pinned in `packageManager`), Rust 1.94 (pinned in `rust-toolchain.toml`), and `wasm-pack`. Bun 1.x, Deno 2, qpdf, and mupdf-tools (`mutool`) each enable an additional check in `tests/e2e.mjs`. CI requires all four. The package itself runs on Node 20.19+.
 
 pnpm 10 cannot switch itself to pnpm 12, and Corepack 0.34 cannot launch it, so install the pinned version directly.
 
@@ -292,9 +297,9 @@ pnpm exec playwright install chromium
 sh verify.sh
 ```
 
-That formats, lints, and tests the Rust workspace, formats and lints the TypeScript, rebuilds and size-gates the WASM, typechecks, runs the CSS build-step examples, runs the Vitest unit and integration projects, and finally runs the packed-package E2E test in Node, AWS Lambda packaging, Bun, Wrangler, and Chromium.
+That formats, lints, and tests the Rust workspace, formats and lints the TypeScript, rebuilds and size-gates the WASM, typechecks, runs the CSS build-step examples, runs the Vitest unit and integration projects, and finally runs the packed-package E2E test in Node, AWS Lambda packaging, Bun, Deno, Wrangler, and Chromium.
 
-Run the isolated renderer comparison with `pnpm --filter @pettersen3008/flashpdf bench`. Every library renders the same fixture: A4 page, 36pt margins, 10pt body text, a 24pt heading, and a 70pt right-aligned amount column, so the comparison is fair even though each library uses its native authoring API. It reports median and p95 cold start and warm render, peak RSS, package size (`installBytes` adds every transitive runtime dependency, deduped by real path), and output PDF size for invoice and multi-page report fixtures. Set `FLASHPDF_BENCH_COLD_RUNS` or `FLASHPDF_BENCH_RUNS` to change the sample counts.
+Run the isolated renderer comparison with `pnpm --filter @pettersen3008/flashpdf bench`. Every library renders the same fixture: A4 page, 36pt margins, 10pt body text, a 24pt heading, and a 70pt right-aligned amount column, so the comparison is fair even though each library uses its native authoring API. It reports median and p95 cold start and warm render, peak RSS, selected FlashPDF backend, package size (`installBytes` includes the installed optional native addon and transitive runtime dependencies, counted once per real path), and output PDF size for invoice and multi-page report fixtures. Set `FLASHPDF_BENCH_COLD_RUNS` or `FLASHPDF_BENCH_RUNS` to change the sample counts. To measure a multipage invoice in Chromium and a local Cloudflare Worker, follow the [first-render benchmark guide](./docs/guide.md#measuring-a-change).
 
 Releases follow the commit messages. After every main push, release-please keeps a release pull request open that bumps the version and writes `packages/flashpdf/CHANGELOG.md` from the [Conventional Commits](https://www.conventionalcommits.org/) since the last release: `fix:` bumps the patch version, and `feat:` or a breaking change bumps the minor version until 1.0. Merging that pull request releases. When CI passes on the merged commit, the release workflow sees a version npm does not have yet. It builds and tests the four native addons, then publishes them and the package that CI built and verified to npmjs.com, with build provenance. Only then does release-please tag the commit and create the GitHub Release. npm trusted publishing authenticates the workflow: each package lists `Pettersen3008/flashpdf` and `release.yml` as its trusted publisher on npmjs.com, so the workflow stores no npm token. A package that does not exist yet has no trusted publisher, so its first release needs a granular npm token in the `NPM_TOKEN` repository secret; delete the secret once every package has a trusted publisher.
 

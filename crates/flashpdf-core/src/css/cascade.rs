@@ -385,7 +385,6 @@ impl Resolver {
         parent_font_size: Option<f64>,
         single_line: bool,
     ) -> Result<Cascaded, Message> {
-        let matched: Vec<&Rule> = matched.iter().map(|&index| &self.rules[index]).collect();
         let mut result = Cascaded::default();
         for (key, value) in &parent.0 {
             let inherits = match key {
@@ -427,20 +426,18 @@ impl Resolver {
                 important: Cascaded::default(),
             },
         };
-        for rule in &matched {
-            cascade(&mut result, &rule.declarations()?.normal);
+        for &index in matched {
+            cascade(&mut result, &self.rules[index].declarations()?.normal);
         }
         cascade(&mut result, &own.normal);
-        // Important declarations of an earlier layer beat a later layer's.
-        let mut important = matched;
-        if important
-            .windows(2)
-            .any(|pair| pair[0].layer != pair[1].layer)
+        // Reverse layer precedence for !important, preserving specificity and source order within each layer.
+        for layer in matched
+            .chunk_by(|&a, &b| self.rules[a].layer == self.rules[b].layer)
+            .rev()
         {
-            important.sort_by(|a, b| b.layer.cmp(&a.layer));
-        }
-        for rule in &important {
-            cascade(&mut result, &rule.declarations()?.important);
+            for &index in layer {
+                cascade(&mut result, &self.rules[index].declarations()?.important);
+            }
         }
         cascade(&mut result, &own.important);
         let mut expansions = 0;

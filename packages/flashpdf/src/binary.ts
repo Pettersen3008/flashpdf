@@ -64,11 +64,6 @@ export class Binary {
 		this.view.setInt32(this.offset, value, true);
 		this.offset += 4;
 	}
-	f32(value: number) {
-		this.reserve(4);
-		this.view.setFloat32(this.offset, value, true);
-		this.offset += 4;
-	}
 	f64(value: number) {
 		this.reserve(8);
 		this.view.setFloat64(this.offset, value, true);
@@ -86,6 +81,12 @@ export class Binary {
 	}
 	/** UTF-8 without a length; TextEncoder turns a lone surrogate into U+FFFD. */
 	utf8(value: string): number {
+		// Short ASCII strings (CSS keys, units and amounts) already contain their UTF-8 bytes.
+		if (value.length <= 32 && !/[\u0080-\uFFFF]/.test(value)) {
+			this.reserve(value.length);
+			for (let i = 0; i < value.length; i++) this.buffer[this.offset++] = value.charCodeAt(i);
+			return value.length;
+		}
 		const { read, written } = this.encoder.encodeInto(
 			value,
 			this.buffer.subarray(this.offset, this.start + RECORD),

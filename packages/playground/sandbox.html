@@ -1,0 +1,18 @@
+<!doctype html>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<script>
+  // The worker inherits this frame's opaque origin and network policy.
+  addEventListener("message", (event) => {
+    if (event.source !== parent) return;
+    const [port, errors] = event.ports;
+    try {
+      const url = URL.createObjectURL(new Blob([event.data.code], { type: "text/javascript" }));
+      const worker = new Worker(url);
+      addEventListener("pagehide", () => worker.terminate(), { once: true });
+      worker.onerror = (event) => errors.postMessage(event.message || "Template worker failed to start.");
+      worker.postMessage({ ...event.data.input, wasm: event.data.wasm }, [port, event.data.wasm]);
+    } catch (error) {
+      errors.postMessage(error.message);
+    }
+  }, { once: true });
+</script>

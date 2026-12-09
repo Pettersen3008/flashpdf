@@ -6,6 +6,27 @@ import { test } from "vitest";
 import { Binary } from "../dist/binary.js";
 import { ProtocolWriter } from "../dist/protocol.js";
 
+test("given ASCII and Unicode text at the record limit, when encoding, then matches UTF-8 and rejects an extra byte", () => {
+	const values = ["", "padding", "x".repeat(32), "y".repeat(33), "Å 💶", "\ud800"];
+	const expected = new TextEncoder().encode(values.join(""));
+	const memory = { buffer: new ArrayBuffer(65541) };
+	const binary = new Binary({ input_ptr: () => 0, input_capacity: () => 65541, push() {} }, memory);
+	const padding = new Uint8Array(65536 - expected.length);
+	binary.record(1, () => {
+		binary.bytes(padding);
+		for (const value of values) binary.utf8(value);
+	});
+	assert.deepEqual(new Uint8Array(memory.buffer, 5 + padding.length), expected);
+	assert.throws(
+		() =>
+			binary.record(1, () => {
+				binary.bytes(new Uint8Array(65536));
+				binary.utf8("x");
+			}),
+		/record too large/,
+	);
+});
+
 test("given a small backend window, when flushing a queued record, then streams every byte in order", () => {
 	const memory = { buffer: new ArrayBuffer(3) };
 	const chunks = [];

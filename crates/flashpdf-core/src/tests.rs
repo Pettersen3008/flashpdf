@@ -2995,6 +2995,28 @@ fn given_arabic_when_shaped_then_its_letters_join_read_right_to_left_and_copy_ba
     assert_eq!(page_text(&pdf, 1).chars().rev().collect::<String>(), word);
 }
 
+#[test]
+fn given_mixed_font_styles_when_finding_fallbacks_then_matching_faces_lead_in_registration_order() {
+    let fonts = [
+        (false, false),
+        (true, false),
+        (true, true),
+        (true, false),
+        (true, false),
+    ]
+    .map(|(bold, italic)| {
+        let mut font = super::EmbeddedFont::parse(ABEL.to_vec()).unwrap();
+        font.bold = bold;
+        font.italic = italic;
+        font
+    });
+    let book = super::font::FontBook::new(fonts.into());
+    assert_eq!(
+        book.fallbacks(super::FontId::new(13)),
+        [15, 16, 12, 14].map(super::FontId::new)
+    );
+}
+
 /// Renders `text` in `font` with Abel and the Hebrew subset registered, in that order.
 fn with_fallback(font: super::FontId, text: &str) -> Result<lopdf::Document, RenderError> {
     let fonts = [ABEL, HEBREW].map(|bytes| super::EmbeddedFont::parse(bytes.to_vec()).unwrap());

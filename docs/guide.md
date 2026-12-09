@@ -4,6 +4,18 @@ Setup for bundlers and browsers, fixes for common rejections, Tailwind v4, four 
 
 ## Measuring a change
 
+Build the checkout with `sh build.sh`, `sh build-native.sh` on a supported host, and `pnpm build`. The Node comparison and the browser and Worker benchmark each install the built FlashPDF package in a temporary consumer project. Set `FLASHPDF_BENCH_INSTALL` to the directory of an existing npm consumer to measure its installed version instead.
+
+```sh
+node packages/flashpdf/bench/css-invoice.mjs
+pnpm exec playwright install chromium
+node packages/flashpdf/bench/first-render.mjs
+```
+
+The Node comparison measures the 80-row JSX invoice and the 220-paragraph report across FlashPDF, PDFKit, React-pdf, and Takumi. It reports which FlashPDF backend loaded and counts each installed runtime dependency, including optional native packages and installed peers, once per real path. To measure Node’s WASM fallback, point `FLASHPDF_BENCH_INSTALL` at a clean consumer installed with `npm install --omit=optional @pettersen3008/flashpdf`.
+
+The browser and Worker benchmark renders one synthetic, three-page HTML invoice with 80 table rows and the bundled Abel test font. Each sample starts a fresh Chromium process and a fresh local Wrangler Worker. The browser clock runs from the first dynamic import through the PDF bytes, including asset transfer over localhost. The Worker reports two intervals. Local startup runs from launching Wrangler through a readiness response, including bundling and workerd startup. The first render runs from the invoice request through its response body. Deployed edge startup needs a separate measurement. Both include WASM initialization and check the PDF hash against Node after timing. Output includes raw samples, medians, runtime versions, font and document hashes, byte size, and page count. Set `FLASHPDF_BENCH_COLD_RUNS` to change the default three samples. Use `FLASHPDF_BENCH_HTML` for a local HTML template and `FLASHPDF_BENCH_FONT` for its regular TTF or OTF face, registered as `Invoice`.
+
 Keep built baseline and candidate checkouts before changing performance settings. Build each with the existing `sh build-native.sh`, `sh build.sh`, and `pnpm build` commands. Supply the same offline Inter fonts as `inter-400.ttf` and `inter-700.ttf` in one directory. Run from the repository root:
 
 ```sh
@@ -23,11 +35,32 @@ Results include raw samples, process medians, paired candidate/baseline ratios a
 
 ## Bundlers and runtimes
 
-The browser entry loads the WASM with `new URL('../wasm/flashpdf_wasm_bg.wasm', import.meta.url)`. A bundler that understands that pattern emits the file as an asset. Serve it as `application/wasm`: browsers compile it while it streams only with that type, and otherwise FlashPDF falls back to a slower path and logs a warning.
+The browser loader resolves `flashpdf_wasm_bg.wasm` next to the generated JavaScript. Vite emits it as a separate asset by default. Serve it as `application/wasm` so browsers can compile it while it streams.
+
+For an on-demand HTML invoice, load `const { render } = await import("@pettersen3008/flashpdf")` inside the download handler. For JSX, put the template and its FlashPDF imports in a report module. You can start its import and the data fetch together when the user opens the export menu.
+
+For large tables, run the report module in a dedicated browser Worker to keep scrolling and input responsive during layout. Send it the rows and translated labels, then construct the JSX inside the Worker. After `const pdf = await render(document, options)`, transfer the bytes back with `self.postMessage(pdf, [pdf.buffer])`. The page can use one `Blob` for preview and download, and revoke its object URL when the preview closes or the report changes.
 
 **Vite.** No plugin and no `optimizeDeps` setting. The dev server and `vite build` both work, and `tests/e2e.mjs` builds with Vite on every run.
 
 **webpack 5.** No loader and no `experiments.asyncWebAssembly`. webpack emits the WASM as a hashed asset next to the bundle. Set `output.publicPath` to where you serve that asset, as for any webpack asset.
+
+**Rsbuild 2 with a single-page app fallback.** If your host serves `index.html` for `.wasm` requests, inline FlashPDF's WASM in the lazy report chunk. Add this rule to `rsbuild.config.ts`. It applies only to FlashPDF's binary.
+
+```ts
+import { defineConfig } from "@rsbuild/core";
+
+export default defineConfig({
+  tools: {
+    bundlerChain(chain, { CHAIN_ID }) {
+      const flashpdfWasm = /flashpdf_wasm_bg\.wasm$/;
+      chain.module.rule(CHAIN_ID.RULE.WASM).exclude.add(flashpdfWasm);
+      chain.module.rule("flashpdf-wasm").test(flashpdfWasm).type("asset/inline")
+        .set("generator", { dataUrl: { mimetype: "application/wasm" } });
+    },
+  },
+});
+```
 
 **Next.js 16.** A client component needs no configuration. Server code, such as a route handler on the Node.js runtime, also works with the default Turbopack build. With `next build --webpack`, the server bundle rewrites the WASM path and `render` fails with `ERR_INVALID_URL`. Keep the package out of that bundle:
 
@@ -44,7 +77,7 @@ The option is harmless under Turbopack, so you can set it everywhere. The `edge`
 Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'
 ```
 
-FlashPDF also loads the WASM with `fetch`, so `connect-src` must allow the origin that serves it. `'self'` covers a file that ships with your app.
+FlashPDF fetches the WASM during initialization. A same-origin WASM file works with `connect-src 'self'`. The Rsbuild inline recipe fetches a data URL and requires `data:` in `connect-src`, alongside the connection sources your app already uses.
 
 Node, Bun, AWS Lambda, and Cloudflare Workers need no bundler setup. See Compatibility in the README.
 
@@ -63,7 +96,7 @@ FlashPDF rejects what it cannot draw and names the element. Each row below shows
 | `gradients and patterns are not supported`, `clipPath is not supported`, `CSS inside <svg> is not supported`                          | A drawing has solid paint and no references or stylesheet.                                                                                                                      | Flatten the file with SVGO or the editor's export settings, or export a PNG.                                                                                        |
 | `border-radius needs one width, colour, and style on all four borders, or none`                                                       | A rounded border is one stroke around the curve, so differing sides have no mitre to meet at.                                                                                   | Give all four sides the same border, or round a box that has only a background and draw the rule on a child.                                                        |
 | `border-radius does not clip <img>` or `<svg>`                                                                                        | The picture stays rectangular.                                                                                                                                                  | Remove the radius, or crop the picture in an editor.                                                                                                                |
-| `unsupported style property: boxShadow`, `outline`, `borderImage`, `backgroundImage`, or `unsupported background: linear-gradient(…)` | Shadows, outlines, border images, and gradients are not drawn.                                                                                                                  | Use a border or a solid `background-color`.                                                                                                                         |
+| `blur is not supported; use box-shadow with blur radius 0` | The shadow includes a nonzero blur radius. | Use two offsets and zero blur, for example `box-shadow: 2pt 3pt 0 #888`. Opaque linear and radial gradients also work as backgrounds. |
 | `the built-in font has no glyph for "−" (U+2212)`                                                                                     | The built-in fonts, Helvetica, Times, and Courier, cover WinAnsi only. `Intl.NumberFormat` writes U+2212 for negatives in `nb-NO` and U+202F as the group separator in `fr-FR`. | Register any TTF that has the glyph, which the text then falls back to, or replace it: `text.replace(/−/g, '-').replace(/ /g, ' ')`.                                                                        |
 | `unregistered font family: Inter`                                                                                                     | No entry of the `fontFamily` list is a registered family or a built-in name. An entry that matches nothing is skipped for a later one, so only a list with no match rejects.    | Register the font with `fonts` and spell `fontFamily` exactly as its `family`, which is case-sensitive. Or end the list with `serif`, `sans-serif`, or `monospace`. |
 | `<li> belongs in a <ul> or <ol>` or `<ul> accepts only <li>`                                                                          | An item sits outside a list, or a list holds something other than items.                                                                                                        | Wrap each `li` directly in a `ul` or `ol`.                                                                                                                          |
@@ -112,8 +145,9 @@ Tailwind compiles spacing to `calc(0.25rem * 4)`, `px-4` to `padding-inline`, `w
 | `mx-auto`                                                                                                                                       | Centres a block narrower than its container. Negative margins such as `-mt-4` reject.                                                                                                                                                                                                                                                |
 | `border-dashed`, `border-dotted`                                                                                                                | Render.                                                                                                                                                                                                                                                                                                                              |
 | `rounded-*`, `opacity-*`                                                                                                                        | Render. Rounded borders need the same width, colour, and style on all four sides. Logical corner utilities such as `rounded-s-*` reject.                                                                                                                                                                                             |
-| `shadow-*`, `outline-*`, `ring-*`, `bg-gradient-*`, `bg-black/50`                                                                               | Reject: shadows, outlines, gradients, and colours with alpha are unsupported. `bg-black/50` compiles to `color-mix()` with `transparent`, which keeps alpha. Use element opacity for transparency.                                                                                                                                  |
-| `hidden`, `grid`, `inline`                                                                                                                      | Reject: explicit `display` values are `block` or `flex`.                                                                                                                                                                                                                                                                             |
+| `shadow-*`, `outline-*`, `ring-*`, gradient utilities, `bg-black/50` | Check the compiled CSS. FlashPDF draws zero-blur shadows and single opaque linear or radial gradients. Blurred shadows, outlines, and background colours with alpha reject. See the [paint limits](../CSS.md#supported-subset). |
+| `grid`, `grid-cols-2` | The compiled classes set `display: grid` and two equal tracks. Fixed-count repeats and `minmax()` work. Named areas, subgrid, and auto-fit or auto-fill tracks reject. For the build-free `tw` prop, use `tw="[display:grid]"` and set `gridTemplateColumns` in `style`. |
+| `hidden`, `inline` | Explicit `display: none` and `display: inline` reject. Omit a hidden element from the template and use a `span` for inline text. |
 | `uppercase`, `italic`, `tracking-wide`                                                                                                          | Render. `truncate` rejects because text overflow and clipping are unsupported.                                                                                                                                                                                                                                                       |
 | `dark:`, `motion-safe:`, `portrait:`                                                                                                            | Reject with `unsupported media query`, only where the utility is used.                                                                                                                                                                                                                                                               |
 | `first:`, `last:`, `only:`, `odd:`, `even:`, `empty:`, `nth-*:`, `*:`, `group-first:`, `space-y-*`, `divide-y`, `divide-gray-200`               | Render. They compile to `:first-child`, `:nth-child(odd)`, `:is(.x > *)`, and `:where(.space-y-4 > :not(:last-child))`. Position counts the element siblings: text, `null`, and fragments do not count, so `first:` on a `<tr>` is the first row of its `<tbody>`. `space-y-*` and `divide-y` style the children, not the container. |
