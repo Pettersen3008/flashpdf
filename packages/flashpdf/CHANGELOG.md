@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.2](https://github.com/Pettersen3008/flashpdf/compare/c29d2cfb546bba43eeef888b306946bc11f192cd...v0.6.2) (2026-12-09)
+
+### Fixed
+
+- Browser builds that inline WebAssembly now embed one copy of the renderer.
+- Large JSX reports use less memory for collapsed table borders and spend less time encoding text and laying out cells.
+- Shared playground links open the template for inspection. Choose **Run template** to render it in an isolated worker.
+
 ## 0.6.1 - 2026-10-28
 
 ### Changed
