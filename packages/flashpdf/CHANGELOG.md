@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.2](https://github.com/Pettersen3008/flashpdf/compare/v0.6.1...v0.6.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* reduce browser bundle size and speed up large reports ([3fc68bb](https://github.com/Pettersen3008/flashpdf/commit/3fc68bb6fc0fd6bd6b001aed27ce5435f9d953a3))
+* reduce browser bundle size and speed up large reports ([e488cb5](https://github.com/Pettersen3008/flashpdf/commit/e488cb5e7473d3283833ea225b919aeab992fc72))
+
 ## 0.6.1 - 2026-10-28
 
 ### Changed
