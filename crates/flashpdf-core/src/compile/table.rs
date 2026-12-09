@@ -110,19 +110,17 @@ fn widest(edges: impl IntoIterator<Item = Edge>) -> Edge {
 /// CSS 2.1 collapsed borders: each edge takes the widest border of the cells and rows that
 /// meet there, a cell's beating its row's on a tie and the upper or left one beating the other.
 /// A cell draws half of each shared edge and all of an outer one, so each line draws once.
-fn collapse(rows: &[GridRow], width: usize, boxes: &[Vec<Option<Box>>]) -> Vec<Vec<CellPaint>> {
-    let mut at: Vec<Vec<Option<(usize, usize)>>> = vec![vec![None; width]; rows.len()];
-    for (r, row) in rows.iter().enumerate() {
-        for (i, cell) in row.cells.iter().enumerate() {
+fn collapse(rows: &[GridRow], width: usize, cell_edges: &[Vec<[Edge; 4]>]) -> Vec<Vec<CellPaint>> {
+    let empty = [edge(None, 0); 4];
+    let mut at = vec![vec![&empty; width]; rows.len()];
+    for (row, edges) in rows.iter().zip(cell_edges) {
+        for (cell, sides) in row.cells.iter().zip(edges) {
             for line in &mut at[cell.row..cell.row + cell.rows] {
-                for slot in &mut line[cell.column..cell.column + cell.columns] {
-                    *slot = Some((r, i));
-                }
+                line[cell.column..cell.column + cell.columns].fill(sides);
             }
         }
     }
-    let near = |r: usize, c: usize| at[r][c].and_then(|(row, cell)| boxes[row][cell].as_ref());
-    let tr = |r: usize| rows[r].paint.as_ref();
+    let tr = |r: usize, side| edge(rows[r].paint.as_ref(), side);
     rows.iter()
         .enumerate()
         .map(|(r, row)| {
@@ -130,7 +128,7 @@ fn collapse(rows: &[GridRow], width: usize, boxes: &[Vec<Option<Box>>]) -> Vec<V
                 .iter()
                 .enumerate()
                 .map(|(i, cell)| {
-                    let own = boxes[r][i].as_ref();
+                    let own = cell_edges[r][i];
                     let (top, left) = (cell.row, cell.column);
                     let bottom = top + cell.rows;
                     let right = left + cell.columns;
@@ -141,40 +139,30 @@ fn collapse(rows: &[GridRow], width: usize, boxes: &[Vec<Option<Box>>]) -> Vec<V
                     let winners = [
                         widest(across.clone().map(|c| {
                             if shared[0] {
-                                widest([
-                                    edge(near(top - 1, c), 2),
-                                    edge(own, 0),
-                                    edge(tr(top - 1), 2),
-                                    edge(tr(top), 0),
-                                ])
+                                widest([at[top - 1][c][2], own[0], tr(top - 1, 2), tr(top, 0)])
                             } else {
-                                widest([edge(own, 0), edge(tr(top), 0)])
+                                widest([own[0], tr(top, 0)])
                             }
                         })),
                         widest(down.clone().map(|r| {
                             if shared[1] {
-                                widest([edge(own, 1), edge(near(r, right), 3)])
+                                widest([own[1], at[r][right][3]])
                             } else {
-                                widest([edge(own, 1), edge(tr(r), 1)])
+                                widest([own[1], tr(r, 1)])
                             }
                         })),
                         widest(across.map(|c| {
                             if shared[2] {
-                                widest([
-                                    edge(own, 2),
-                                    edge(near(bottom, c), 0),
-                                    edge(tr(bottom - 1), 2),
-                                    edge(tr(bottom), 0),
-                                ])
+                                widest([own[2], at[bottom][c][0], tr(bottom - 1, 2), tr(bottom, 0)])
                             } else {
-                                widest([edge(own, 2), edge(tr(bottom - 1), 2)])
+                                widest([own[2], tr(bottom - 1, 2)])
                             }
                         })),
                         widest(down.map(|r| {
                             if shared[3] {
-                                widest([edge(near(r, left - 1), 1), edge(own, 3)])
+                                widest([at[r][left - 1][1], own[3]])
                             } else {
-                                widest([edge(own, 3), edge(tr(r), 3)])
+                                widest([own[3], tr(r, 3)])
                             }
                         })),
                     ];
@@ -418,7 +406,7 @@ impl<S: Sink> Compiler<S> {
             });
         }
         let paints = if collapsed {
-            let mut boxes = Vec::with_capacity(rows.len());
+            let mut cell_edges = Vec::with_capacity(rows.len());
             for row in &rows {
                 let mut line = Vec::with_capacity(row.cells.len());
                 for cell in &row.cells {
@@ -431,11 +419,11 @@ impl<S: Sink> Compiler<S> {
                     )
                     .and_then(|own| Ok(box_style(&cell.node.style, own.size, 1.0)?))
                     .map_err(|error| error.locate(&cell.node.at))?;
-                    line.push(paint);
+                    line.push(std::array::from_fn(|side| edge(paint.as_ref(), side)));
                 }
-                boxes.push(line);
+                cell_edges.push(line);
             }
-            Some(collapse(&rows, width, &boxes))
+            Some(collapse(&rows, width, &cell_edges))
         } else {
             None
         };

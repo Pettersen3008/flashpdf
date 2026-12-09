@@ -260,11 +260,27 @@ impl Styler {
             .collect();
         let mut next = tree.add_siblings(parent, &inputs)?;
         let mut result = Vec::with_capacity(nodes.len());
+        // The base path is shared by like siblings. Each element adds its own tw diagnostic.
+        let mut previous: Option<(&Element, Rc<str>)> = None;
         for node in nodes {
             result.push(match node {
                 Node::Text(text) => StyledNode::Text(Cow::Borrowed(text)),
                 Node::Element(el) => {
-                    let styled = self.visit(tree, next, el, computed, single_line)?;
+                    let at = match &previous {
+                        Some((prev, at))
+                            if prev.tag == el.tag
+                                && prev.id == el.id
+                                && prev.classes == el.classes =>
+                        {
+                            at.clone()
+                        }
+                        _ => {
+                            let at: Rc<str> = tree.path(next).into();
+                            previous = Some((el, at.clone()));
+                            at
+                        }
+                    };
+                    let styled = self.visit(tree, next, el, computed, single_line, at)?;
                     next += 1;
                     StyledNode::Element(styled)
                 }
@@ -280,8 +296,8 @@ impl Styler {
         el: &'a Element,
         parent: usize,
         single_line: bool,
+        at: Rc<str>,
     ) -> Result<Styled<'a>> {
-        let at: Rc<str> = tree.path(node).into();
         let with_tw;
         let el_style = match &el.tw {
             Some(tw) => {

@@ -590,7 +590,11 @@ fn given_a_tailwind_sheet_when_resolving_then_uses_only_matching_rules_and_names
 fn given_layers_nesting_and_supports_when_resolving_then_orders_layers_and_applies_what_renders() {
     let sheet = r#"@layer base, utilities;
 @layer utilities { .a { color: red; line-height: 2 !important } }
-@layer base { .a.a { color: blue; line-height: 3 !important } }
+@layer base {
+  .a.a { color: blue; line-height: 1 !important }
+  .a.a { line-height: 3 !important }
+  .a { line-height: 4 !important }
+}
 .b { color: green; .x & { color: navy } &.c { color: teal } }
 .d { color: #000; @supports (color: color-mix(in lab, red, red)) { color: red } }
 .e { color: #000; @supports (color: rgb(1 2 3)) and (not (-webkit-hyphens: none)) { color: red } }

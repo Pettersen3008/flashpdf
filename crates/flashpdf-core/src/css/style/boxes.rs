@@ -12,12 +12,9 @@ pub fn edges(s: &Style, name: &str, parent: f64) -> Result<[f64; 4], Message> {
     let sides = if margin { MARGINS } else { PADDINGS };
     let mut result = [0.0; 4];
     for (side, prop) in result.iter_mut().zip(sides) {
-        let value = s.get(prop).cloned().unwrap_or(Value::Number(0.0));
-        *side = if margin && value.is("auto") {
-            0.0
-        } else {
-            point(&value, parent, false)?
-        };
+        if let Some(value) = s.get(prop).filter(|value| !margin || !value.is("auto")) {
+            *side = point(value, parent, false)?;
+        }
     }
     Ok(result)
 }
@@ -143,8 +140,8 @@ pub fn radius_of(s: &Style, parent: f64) -> Result<Option<Radius>, Message> {
         percent: 0,
     };
     for (index, prop) in RADII.into_iter().enumerate() {
-        let value = s.get(prop).cloned().unwrap_or(Value::Number(0.0));
-        for (half, (amount, percent)) in corner(&value, parent)?.into_iter().enumerate() {
+        let Some(value) = s.get(prop) else { continue };
+        for (half, (amount, percent)) in corner(value, parent)?.into_iter().enumerate() {
             let at = index * 2 + half;
             radius.values[at] = amount;
             radius.percent |= u8::from(percent) << at;
@@ -231,12 +228,12 @@ pub fn box_style(s: &Style, parent: f64, opacity: f64) -> Result<Option<Box>, Me
     if !boxed {
         return Ok(None);
     }
-    let lines = BORDER_STYLES.map(|prop| s.get(prop).cloned().unwrap_or_else(|| "solid".into()));
+    let lines = BORDER_STYLES.map(|prop| s.get(prop).and_then(Value::text));
     let mut border = [0.0; 4];
     for (index, width) in border.iter_mut().enumerate() {
         let paint = s.get(BORDER_COLORS[index]);
         if let Some(value) = s.get(BORDER_WIDTHS[index]) {
-            if !paint.is_some_and(|paint| paint.is("transparent")) && !lines[index].is("none") {
+            if !paint.is_some_and(|paint| paint.is("transparent")) && lines[index] != Some("none") {
                 *width = point(value, parent, false)?;
             }
         }
@@ -247,7 +244,7 @@ pub fn box_style(s: &Style, parent: f64, opacity: f64) -> Result<Option<Box>, Me
             *rgb = color(paint)?;
         }
     }
-    let border_style = lines.map(|line| match line.text() {
+    let border_style = lines.map(|line| match line {
         Some("dashed") => 1,
         Some("dotted") => 2,
         _ => 0,

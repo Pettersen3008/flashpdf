@@ -14,6 +14,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
+import { packageStats } from "../packages/flashpdf/bench/consumer.mjs";
+
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const work = mkdtempSync(join(tmpdir(), "flashpdf-e2e-"));
 // Proves Node only, for jobs that check a runtime or platform that verify.sh does not.
@@ -46,17 +48,28 @@ try {
 	if (!nativeBuilt && process.env.CI) throw new Error(`run build-native.sh; ${native} is empty`);
 	if (!nativeBuilt) console.warn(`no native addon for ${platform}; WASM renders everywhere`);
 	const packages = [join(work, tarball)];
-	if (nativeBuilt)
-		packages.push(
-			join(
-				work,
-				run("npm", ["pack", native, "--pack-destination", work, "--silent"])
-					.trim()
-					.split("\n")
-					.at(-1),
-			),
-		);
+	let addonBytes;
+	if (nativeBuilt) {
+		const [packed] = JSON.parse(run("npm", ["pack", native, "--pack-destination", work, "--json"]));
+		packages.push(join(work, packed.filename));
+		addonBytes = packed.unpackedSize;
+	}
 	run("npm", ["install", "--silent", "--no-audit", "--no-fund", ...packages]);
+	const quickstart = (readme) => {
+		const source = readFileSync(readme, "utf8").match(
+			/## Quickstart\n[\s\S]*?\n```js\n([\s\S]+?)\n```/,
+		);
+		if (!source) throw new Error(`Missing JavaScript quickstart in ${readme}`);
+		return source[1];
+	};
+	const example = quickstart(join(work, "node_modules/@pettersen3008/flashpdf/README.md"));
+	if (example !== quickstart(join(repo, "README.md")))
+		throw new Error("Quickstart examples differ");
+	writeFileSync(join(work, "invoice.mjs"), example);
+	run(process.execPath, ["invoice.mjs"]);
+	if (readFileSync(join(work, "invoice.pdf")).toString("ascii", 0, 5) !== "%PDF-")
+		throw new Error("The README quickstart did not write a PDF");
+	console.log("README quickstart: ok");
 	// Every target renders this one module and must return the bytes Node returns. It reads no
 	// file and imports no builtin, so assets travel as base64 and one source runs everywhere.
 	// A 1x1 grey PNG built by hand, so the packed package proves image XObjects end to end.
@@ -216,8 +229,13 @@ export async function handler() {
 	}
 
 	if (nativeBuilt) {
+		const footprint = () =>
+			packageStats("@pettersen3008/flashpdf", join(work, "package.json")).installBytes;
+		const nativeBytes = footprint();
 		// Without the platform package every runtime falls back to WASM, which must match byte for byte.
 		rmSync(join(work, "node_modules/@pettersen3008", `flashpdf-${platform}`), { recursive: true });
+		if (nativeBytes - footprint() !== addonBytes)
+			throw new Error("benchmark must count the installed native package exactly once");
 		if (run(process.execPath, ["consumer.mjs"]) !== nodePdf)
 			throw new Error("Node WASM output differs from native");
 		if (deno && run("deno", ["run", "--allow-read", "consumer.mjs"]) !== nodePdf)
@@ -346,6 +364,17 @@ try {
 		if (bundle.includes("externalized for browser"))
 			throw new Error("browser bundle uses Node builtins");
 
+		const inline = await build({
+			root: work,
+			logLevel: "warn",
+			build: { assetsInlineLimit: Infinity, write: false },
+		});
+		const wasmCopies = inline.output
+			.filter((asset) => asset.type === "chunk")
+			.flatMap((chunk) => chunk.code.match(/data:application\/wasm;base64,/g) ?? []);
+		if (wasmCopies.length !== 1)
+			throw new Error(`Expected one inline WASM asset, found ${wasmCopies.length}`);
+
 		const server = await preview({
 			root: work,
 			logLevel: "error",
@@ -373,13 +402,51 @@ try {
 			try {
 				const playgroundPage = await browser.newPage();
 				await playgroundPage.goto(`http://127.0.0.1:${playgroundServer.httpServer.address().port}`);
-				await playgroundPage.locator("iframe").waitFor();
+				await playgroundPage.getByTitle("PDF preview").waitFor();
 				const source = await playgroundPage.locator("#tsx").inputValue();
 				await playgroundPage.locator("#tsx").fill("export default <div>");
 				await playgroundPage.getByRole("alert").waitFor();
 				await playgroundPage.locator("#tsx").fill(source);
 				await playgroundPage.getByRole("alert").waitFor({ state: "hidden" });
 				console.log("playground: render error recovers after editing");
+				await playgroundPage.getByRole("button", { name: "Share", exact: true }).click();
+				await playgroundPage.waitForFunction(() => location.hash.length > 1);
+				await playgroundPage.reload();
+				const runTemplate = playgroundPage.getByRole("button", { name: "Run template" });
+				const download = playgroundPage.getByText("Download PDF", { exact: true });
+				await runTemplate.waitFor();
+				if (
+					(await playgroundPage.locator("#tsx").inputValue()) !== source ||
+					(await download.getAttribute("href"))
+				)
+					throw new Error("A shared template must open as source with no PDF.");
+				// A pending template gives the test an active worker to inspect and cancel.
+				await playgroundPage
+					.locator("#tsx")
+					.fill("await new Promise(() => {});\nexport default <p>Pending</p>;");
+				const workerStarted = playgroundPage.waitForEvent("worker");
+				await runTemplate.click();
+				const templateWorker = await workerStarted;
+				const sandbox = playgroundPage.frameLocator('iframe[title="Template sandbox"]');
+				const csp = await sandbox
+					.locator("meta[http-equiv='Content-Security-Policy']")
+					.getAttribute("content");
+				if (!csp?.split(";").some((directive) => directive.trim() === "connect-src 'none'"))
+					throw new Error("A template worker needs a network-free policy.");
+				const workerClosed = templateWorker.waitForEvent("close");
+				await playgroundPage.locator("#tsx")
+					.fill(`if (typeof window !== "undefined" || self.origin !== "null") throw new Error("Template needs an isolated worker.");
+export default <p>Shared template</p>;`);
+				await workerClosed;
+				await runTemplate.click();
+				await playgroundPage.getByTitle("PDF preview").waitFor();
+				await playgroundPage.locator("#tsx").fill("export default <p>Second draft</p>;");
+				await playgroundPage.getByTitle("PDF preview").waitFor({ state: "detached" });
+				if (!(await runTemplate.isEnabled()) || (await download.getAttribute("href")))
+					throw new Error("An edited shared template must wait for Run.");
+				console.log(
+					"given a shared template, when opened or edited, then it waits for Run in an isolated worker",
+				);
 			} finally {
 				playgroundServer.httpServer.close();
 			}

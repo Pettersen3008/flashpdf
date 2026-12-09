@@ -226,6 +226,14 @@ fn given_a_padded_span_in_a_block_when_compiling_then_it_stays_a_box_beside_the_
 }
 
 #[test]
+fn given_like_siblings_when_a_utility_is_invalid_then_its_error_uses_the_undecorated_element_path()
+{
+    let sibling = |tw: &str| with(el("div", "", vec![]), |el| el.tw = Some(tw.into()));
+    let message = rejects(vec![sibling("p-1"), sibling("not-a-utility")]);
+    assert_eq!(message, "unknown tw utility: not-a-utility on <div>");
+}
+
+#[test]
 fn given_a_padded_span_inside_a_paragraph_when_compiling_then_rejects_with_the_element_path() {
     let message = rejects(vec![node(
         "p",

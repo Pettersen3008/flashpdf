@@ -76,12 +76,15 @@ impl FontBook {
             Font::Embedded(font) => (font.bold, font.italic),
         };
         let wanted = self.get(id).map(style);
-        let mut candidates: Vec<FontId> = (BUILT_IN..self.fonts.len())
+        let candidates = (BUILT_IN..self.fonts.len())
             .filter(|index| *index != id.index())
-            .map(|index| FontId::new(index as u8))
-            .collect();
-        candidates.sort_by_key(|candidate| self.get(*candidate).map(style) != wanted);
+            .map(|index| FontId::new(index as u8));
+        let same_style = |candidate: &FontId| self.get(*candidate).map(style) == wanted;
         candidates
+            .clone()
+            .filter(same_style)
+            .chain(candidates.filter(|candidate| !same_style(candidate)))
+            .collect()
     }
 
     /// Shapes `text` in an embedded font, or names a character it has no glyph for.

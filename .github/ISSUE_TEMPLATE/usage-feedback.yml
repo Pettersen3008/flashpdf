@@ -1,0 +1,29 @@
+name: Share a FlashPDF use case
+description: Help prioritize a renderer or developer experience improvement
+body:
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime and FlashPDF version
+      placeholder: "Cloudflare Workers, FlashPDF 0.6.1"
+    validations:
+      required: true
+  - type: input
+    id: document
+    attributes:
+      label: Document type and typical page count
+      placeholder: "An HTML invoice with a logo and a table, usually 2–5 pages"
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: What first got in your way?
+      description: Describe what you tried and the result you wanted.
+    validations:
+      required: true
+  - type: textarea
+    id: template
+    attributes:
+      label: Example template
+      description: If you can share one, paste a small HTML, JSX, or plain-object example with fictional data.

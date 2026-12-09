@@ -990,12 +990,13 @@ impl Tree {
 
     /// `<span.total> in <div.row> > <main.invoice>`, for error messages.
     pub fn path(&self, node: u32) -> String {
-        let mut result = label(&self.elems[node as usize]);
+        let mut result = String::new();
+        push_label(&mut result, &self.elems[node as usize]);
         let mut ancestor = self.parent(node);
         let mut first = true;
         while let Some(current) = ancestor {
             result.push_str(if first { " in " } else { " > " });
-            result.push_str(&label(&self.elems[current as usize]));
+            push_label(&mut result, &self.elems[current as usize]);
             first = false;
             ancestor = self.parent(current);
         }
@@ -1004,8 +1005,9 @@ impl Tree {
 }
 
 /// `<div#id.a.b>`.
-pub(super) fn label(elem: &Elem) -> String {
-    let mut result = format!("<{}", TAGS[usize::from(elem.tag)]);
+fn push_label(result: &mut String, elem: &Elem) {
+    result.push('<');
+    result.push_str(TAGS[usize::from(elem.tag)]);
     if let Some(id) = elem.id.as_deref().filter(|id| !id.is_empty()) {
         result.push('#');
         result.push_str(id);
@@ -1015,5 +1017,4 @@ pub(super) fn label(elem: &Elem) -> String {
         result.push_str(class);
     }
     result.push('>');
-    result
 }

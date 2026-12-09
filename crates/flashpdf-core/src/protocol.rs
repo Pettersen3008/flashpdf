@@ -1064,14 +1064,10 @@ impl Commands {
                 cells: items.len(),
                 done: 0,
             },
-            OwnedCommand::GridStart(style, items) => {
-                style.validate()?;
-                grid::validate_items(items)?;
-                Frame::Grid {
-                    cells: items.len(),
-                    done: 0,
-                }
-            }
+            OwnedCommand::GridStart(_, items) => Frame::Grid {
+                cells: items.len(),
+                done: 0,
+            },
             OwnedCommand::TableStart(header_rows, footer_rows, _) => Frame::Table {
                 head: self
                     .placing()

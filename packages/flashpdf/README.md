@@ -1,10 +1,31 @@
 # FlashPDF
 
-Render invoices and reports from native JSX and a static CSS subset. A Rust layout engine compiled to WebAssembly produces the same PDF bytes in browsers, Node, and Bun.
+Render invoices and reports from HTML, JSX, or plain element trees with a static CSS subset. The same Rust engine runs as a native addon or WebAssembly and produces identical PDF bytes for the same input.
 
-Build it from a clone with the commands in the repository [README](https://github.com/pettersen3008/flashpdf#working-on-flashpdf).
+## Install
+
+```sh
+npm install @pettersen3008/flashpdf
+```
+
+You can also install with `pnpm add @pettersen3008/flashpdf` or `bun add @pettersen3008/flashpdf`.
 
 ## Quickstart
+
+Save the following as `invoice.mjs`.
+
+```js
+import { writeFile } from "node:fs/promises";
+import { render } from "@pettersen3008/flashpdf";
+
+await writeFile("invoice.pdf", await render("<h1>Invoice</h1><p>Total: EUR 120.00</p>"));
+```
+
+Run `node invoice.mjs` and open `invoice.pdf`. The example uses the built-in fonts.
+
+### Using JSX
+
+With TypeScript's `jsx` option set to `react-jsx`, the file pragma below selects FlashPDF's JSX runtime. In a template-only project you can set `jsxImportSource` to `@pettersen3008/flashpdf` in `tsconfig.json` instead.
 
 ```tsx
 /** @jsxImportSource @pettersen3008/flashpdf */
@@ -12,18 +33,19 @@ import { render } from "@pettersen3008/flashpdf";
 
 function Invoice({ total }: { total: string }) {
   return (
-    <main style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <main>
       <h1>Invoice</h1>
-      <div style={{ display: "flex", flexDirection: "row" }}>
-        <span style={{ flex: 1 }}>Consulting</span>
-        <span style={{ width: "90pt", textAlign: "right" }}>{total}</span>
-      </div>
+      <p>Total: {total}</p>
     </main>
   );
 }
 
-const pdf = await render(<Invoice total="EUR 1200.00" />, { pageFormat: "A4", margin: 36 });
+const pdf = await render(<Invoice total="EUR 120.00" />);
 ```
+
+`render` returns a `Uint8Array`. In a browser, use `new Blob([pdf], { type: "application/pdf" })` for a preview or download. FlashPDF also accepts React host-element trees, fragments, and pure function components. PDF templates run without a DOM or React hooks.
+
+Try the [browser playground](https://pettersen3008.github.io/flashpdf/) to edit a template and preview its PDF. Shared templates open as source. Select **Run template** to render one.
 
 ## Tables
 
@@ -52,7 +74,7 @@ Rows that a `rowSpan` joins move between pages together, and a `rowSpan` stays i
 
 ## Images and links
 
-`img` takes the PNG or JPEG bytes as a `Uint8Array`, like fonts, and `a` takes an absolute `http:`, `https:`, or `mailto:` URL. In tagged mode, a nonempty `alt` becomes the figure description; an empty `alt` marks the image as decoration.
+`img` takes PNG, JPEG, or SVG bytes as a `Uint8Array`. An `a` takes an absolute `http:`, `https:`, or `mailto:` URL, or a `#id` link to a document element. In tagged mode, a nonempty `alt` becomes the figure description; an empty `alt` marks the image as decoration.
 
 ```tsx
 const logo = new Uint8Array(await readFile('logo.png'));
@@ -98,20 +120,6 @@ const pdf = await render(
 
 The parser is strict. It accepts what HTML lets an author leave out: the end tags of `p`, `li`, `dt`, `dd`, table sections, rows, and cells, an implied `tbody`, the `html`, `head`, and `body` wrappers, comments, and `<meta charset="utf-8">`. Markup a browser would repair silently rejects with its line and column instead: a misnested or missing end tag, `<div/>`, a bare `&`, an unknown character reference, element, or attribute, and inline `<svg>` (pass the SVG in `images`). Attributes use their HTML names: `class`, `colspan`, `rowspan`, `start`, `reversed`, `value`, `dir`, `href`, `alt`, and `data-bookmark`, where an empty value leaves the heading out of the outline. `href` is used as written, so it must already be a normalised absolute `http`, `https`, or `mailto` URL, or `#id`. Named character references cover the common typographic set, such as `&nbsp;`, `&euro;`, and `&mdash;`; any other character takes a numeric reference.
 
-## Install
-
-```sh
-npm install @pettersen3008/flashpdf
-```
-
-FlashPDF owns this JSX runtime, so it has no framework dependency. Add `jsxImportSource: "@pettersen3008/flashpdf"` to a template-only `tsconfig`, or use the file pragma above in an app that also uses React. FlashPDF also accepts ordinary React host-element trees. It resolves pure function components and fragments without mounting a DOM. Effects, browser layout, and hook state do not belong in a static PDF template.
-
-`render` returns a `Uint8Array`. FlashPDF ships no viewer, download, or upload helper, so you own what happens next:
-
-```ts
-const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
-```
-
 ## Tailwind without a build
 
 The `tw` prop in JSX, or the `tw` attribute in HTML, takes Tailwind v4 utility names and applies the declarations Tailwind's default theme compiles them to, with no Tailwind install or build step. Its declarations go ahead of `style`, so `style` wins a conflict, and conflicts follow Tailwind utility order regardless of token order.
@@ -144,15 +152,15 @@ const pdf = await render(<main className="invoice">…</main>, { stylesheets: [c
 
 CSS Modules, minification, and syntax transforms belong to the frontend build. Lightning CSS works well as a Vite, webpack, or Rollup plugin. FlashPDF only validates the subset it can render.
 
-Runnable Tailwind, StyleX, and styled-components build-step examples live in [`examples/css-integrations`](./examples/css-integrations). They compile or extract static CSS, then pass that string through `render({ stylesheets })`.
+Runnable Tailwind, StyleX, and styled-components build-step examples live in [`examples/css-integrations`](https://github.com/Pettersen3008/flashpdf/tree/main/packages/flashpdf/examples/css-integrations). They compile or extract static CSS, then pass that string to `render(document, { stylesheets: [css] })`.
 
-FlashPDF rejects any declaration it cannot honour on an element it renders, naming the property, selector, source position, and element path. Unused rules, at-rules, and selectors that match nothing in a PDF (`:hover`, `::before`) are skipped. A selector it cannot evaluate, such as `[href]` or `:has()`, rejects.
+FlashPDF checks the CSS that applies to the document. The error identifies the property, selector, source position, and element path. The cascade supports `@layer`, `@media`, `@supports`, `@property`, and `@page` within the documented CSS subset.
 
 ## API
 
 | Export       | Signature                                                                                 | Notes                                                                                                 |
 | ------------ | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `render`     | `(element: Element \| Iterable<Element> \| string, options?: RenderOptions) => Promise<Uint8Array>` | The root component must resolve to one or more host elements; a string is HTML. Loads the engine once per process. |
+| `render`     | `(document: Element \| Iterable<Element> \| string, options?: RenderOptions) => Promise<Uint8Array<ArrayBuffer>>` | A string is HTML. Node, Bun, and Deno use the optional native addon when available and fall back to WASM. Browsers and Workers use WASM. |
 | `stylesheet` | `(source: string) => string`                                                              | Returns CSS unchanged; the first `render` that uses it checks every rule, matched or not.                          |
 | `PageNumber` | `() => Element`                                                                           | Resolves to the current page number inside a header or footer.                                        |
 | `TotalPages` | `() => Element`                                                                           | Resolves to the final page count inside a header or footer.                                           |
@@ -204,15 +212,17 @@ Embedded TrueType files are subset to used glyphs and support Unicode through cm
 
 Node, Bun, and Deno load a prebuilt N-API addon from the `@pettersen3008/flashpdf-<platform>` optional dependency (macOS arm64 and x64, Linux x64 and arm64 with glibc) and fall back to the WASM where none loads. Both run the same Rust core and write the same bytes. Every target runs the same decoder. The repository's `tests/e2e.mjs` installs a packed tarball, renders one invoice with an embedded font, a PNG, and a link, and requires the bytes to match Node's from the AWS Lambda handler, Bun, Deno, Node on the WASM fallback, Chromium (built with Vite), and Wrangler's local Workers runtime. Vercel Edge has no test, so treat it as expected to work rather than proven. Content streams and embedded fonts are Flate-compressed. Lambda bundlers must copy `node_modules/@pettersen3008/flashpdf/wasm/` beside the package output. Wrangler handles its static WASM import automatically.
 
-Bundler setup (Vite, webpack, Next.js), the browser CSP, fixes for common rejections, recipes, and a react-pdf migration map live in the [guide](https://github.com/pettersen3008/flashpdf/blob/main/docs/guide.md).
+Bundler setup (Vite, webpack, Rsbuild, Next.js), the browser CSP, fixes for common rejections, recipes, and a react-pdf migration map live in the [guide](https://github.com/pettersen3008/flashpdf/blob/main/docs/guide.md).
 
 ## Assets
 
-Host-provided TTF, PNG, and JPEG bytes work in every supported runtime. FlashPDF never fetches assets itself. Images use `<img src={bytes} alt="description" />`.
+Host-provided TTF and OTF fonts and PNG, JPEG, and SVG images work in every supported runtime. FlashPDF never fetches assets itself. Images use `<img src={bytes} alt="description" />`.
 
 Supported CSS, the intentional v1 limits, and the reason behind each rejection live in [CSS.md](https://github.com/pettersen3008/flashpdf/blob/main/CSS.md).
 
 ## Examples
+
+Tell us where you render PDFs, your typical page count, and what first got in your way. Include a small template with fictional data if you can. [Share a use case](https://github.com/Pettersen3008/flashpdf/issues/new?template=usage-feedback.yml)
 
 - [`examples/native-invoice.tsx`](https://github.com/pettersen3008/flashpdf/blob/main/packages/flashpdf/examples/native-invoice.tsx) is a complete invoice template using only inline styles. Pass `{ fonts: [{ family, regular, bold }] }` as its second argument to use an embedded invoice font. The clean-install test compiles and renders it on every run.
 - [`examples/css-invoice.tsx`](https://github.com/pettersen3008/flashpdf/blob/main/packages/flashpdf/examples/css-invoice.tsx) is the same document driven by a CSS module.

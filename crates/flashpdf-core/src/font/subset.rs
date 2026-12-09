@@ -112,8 +112,7 @@ pub(super) fn subset(
     new_head[50..52].copy_from_slice(&1_i16.to_be_bytes());
     let mut new_hhea = hhea.get(..36)?.to_vec();
     new_hhea[34..36].copy_from_slice(&(count as u16).to_be_bytes());
-    let mut new_maxp = maxp.get(..6)?.to_vec();
-    new_maxp.extend(&maxp[6..]);
+    let mut new_maxp = maxp.to_vec();
     new_maxp[4..6].copy_from_slice(&(count as u16).to_be_bytes());
     let mut post = vec![0, 3, 0, 0];
     post.extend(
@@ -122,46 +121,48 @@ pub(super) fn subset(
             .unwrap_or(&[0; 28][..]),
     );
 
-    // Borrowed, so the hinting tables and the glyphs copy once, straight into the file.
-    let mut tables: Vec<(&[u8; 4], &[u8])> = vec![
-        (b"glyf", &new_glyf),
-        (b"head", &new_head),
-        (b"hhea", &new_hhea),
-        (b"hmtx", &new_hmtx),
-        (b"loca", &new_loca),
-        (b"maxp", &new_maxp),
-        (b"post", &post),
+    // SFNT directories require ascending tags. Variable instances omit the hinting tables.
+    let hint = |tag| if instance.is_none() { table(tag) } else { None };
+    let tables = [
+        (b"cvt ", hint(b"cvt ")),
+        (b"fpgm", hint(b"fpgm")),
+        (b"glyf", Some(new_glyf.as_slice())),
+        (b"head", Some(new_head.as_slice())),
+        (b"hhea", Some(new_hhea.as_slice())),
+        (b"hmtx", Some(new_hmtx.as_slice())),
+        (b"loca", Some(new_loca.as_slice())),
+        (b"maxp", Some(new_maxp.as_slice())),
+        (b"post", Some(post.as_slice())),
+        (b"prep", hint(b"prep")),
     ];
-    tables.extend(
-        [b"cvt ", b"fpgm", b"prep"]
-            .into_iter()
-            .filter(|_| instance.is_none())
-            .filter_map(|tag| Some((tag, table(tag)?))),
-    );
-    tables.sort_by_key(|(tag, _)| *tag);
-    let selector = tables.len().ilog2() as u16;
+    let tables = tables
+        .iter()
+        .copied()
+        .filter_map(|(tag, data)| Some((tag, data?)));
+    let count = tables.clone().count();
+    let selector = count.ilog2() as u16;
     let search_range = 16_u16 << selector;
-    let mut offset = 12 + tables.len() * 16;
+    let mut offset = 12 + count * 16;
     let size = offset
         + tables
-            .iter()
+            .clone()
             .map(|(_, data)| data.len().next_multiple_of(4))
             .sum::<usize>();
     let mut out = Vec::with_capacity(size);
     out.extend([0, 1, 0, 0]);
-    out.extend((tables.len() as u16).to_be_bytes());
+    out.extend((count as u16).to_be_bytes());
     out.extend(search_range.to_be_bytes());
     out.extend(selector.to_be_bytes());
-    out.extend((tables.len() as u16 * 16 - search_range).to_be_bytes());
-    for (tag, data) in &tables {
-        out.extend(*tag);
+    out.extend((count as u16 * 16 - search_range).to_be_bytes());
+    for (tag, data) in tables.clone() {
+        out.extend(tag);
         out.extend(checksum(data).to_be_bytes());
         out.extend((offset as u32).to_be_bytes());
         out.extend((data.len() as u32).to_be_bytes());
         offset += data.len().next_multiple_of(4);
     }
-    for (_, data) in &tables {
-        out.extend(*data);
+    for (_, data) in tables {
+        out.extend(data);
         out.resize(out.len().next_multiple_of(4), 0);
     }
     Some(out)
