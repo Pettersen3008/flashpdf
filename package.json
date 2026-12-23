@@ -16,26 +16,26 @@
 		"playground:build": "pnpm --filter flashpdf-playground build"
 	},
 	"devDependencies": {
-		"@babel/core": "8.1.4",
+		"@babel/core": "8.1.9",
 		"@react-pdf/renderer": "4.9.2",
 		"@stylexjs/babel-plugin": "0.19.2",
 		"@tailwindcss/cli": "4.3.5",
-		"@types/node": "26.6.11",
-		"@types/react": "19.3.3",
+		"@types/node": "26.6.12",
+		"@types/react": "19.3.4",
 		"binaryen": "132.0.0",
-		"oxfmt": "0.80.0",
-		"oxlint": "1.95.0",
+		"oxfmt": "0.83.0",
+		"oxlint": "1.98.0",
 		"pdfkit": "0.21.0",
-		"playwright": "1.65.1",
+		"playwright": "1.66.1",
 		"react": "19.3.1",
 		"react-dom": "19.3.1",
 		"styled-components": "6.7.0",
 		"tailwindcss": "4.3.5",
-		"takumi-pdf": "0.21.3",
-		"typescript": "7.0.2",
-		"vite": "8.4.0",
+		"takumi-pdf": "0.22.2",
+		"typescript": "7.1.2",
+		"vite": "8.4.4",
 		"vitest": "5.1.2",
-		"wrangler": "4.171.0"
+		"wrangler": "4.176.0"
 	},
 	"engines": {
 		"node": "^22.18.0 || >=24.11.0"
